@@ -1,8 +1,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, toRefs, watch } from "vue";
-import { ChatDotRound, Check, CopyDocument, Delete, Promotion, VideoPause } from "@element-plus/icons-vue";
-import { fetchHealth, searchKnowledge, streamChat, uploadKnowledge } from "./api";
-import { renderMarkdown } from "./markdown";
+import { ChatDotRound, Check, CopyDocument, Delete, Headset, Promotion, VideoPause } from "@element-plus/icons-vue";
+import { fetchHealth, searchKnowledge, speak, streamChat, uploadKnowledge } from "./api";
+import { plainText, renderMarkdown } from "./markdown";
 import { createSession, loadSessions, saveSessions, titleFrom } from "./sessions";
 
 const tab = ref("chat");
@@ -33,6 +33,11 @@ const { circleUrl, squareUrl, sizeList } = toRefs(state);
 const current = computed(() => sessions.value.find((item) => item.session_id === currentId.value));
 const messagePane = ref(null);
 const copiedIndex = ref(-1);
+const speakingIndex = ref(-1);
+const speechLoading = ref(-1);
+let speechAbort = null;
+let speechAudio = null;
+let speechUrl = "";
 let activeChat = null;
 let stickToBottom = true;
 let scrollFrame = 0;
@@ -41,6 +46,52 @@ const stickThreshold = 48;
 
 function stopChat() {
   activeChat?.abort();
+}
+
+function stopSpeech() {
+  speechAbort?.abort();
+  speechAbort = null;
+  if (speechAudio) {
+    speechAudio.pause();
+    speechAudio.src = "";
+    speechAudio = null;
+  }
+  if (speechUrl) {
+    URL.revokeObjectURL(speechUrl);
+    speechUrl = "";
+  }
+  speakingIndex.value = -1;
+  speechLoading.value = -1;
+}
+
+async function toggleSpeech(text, index) {
+  if (speakingIndex.value === index || speechLoading.value === index) {
+    stopSpeech();
+    return;
+  }
+  stopSpeech();
+  const spoken = plainText(text);
+  if (!spoken) return;
+  const controller = new AbortController();
+  speechAbort = controller;
+  speechLoading.value = index;
+  try {
+    const blob = await speak(spoken, controller.signal);
+    if (controller.signal.aborted) return;
+    speechUrl = URL.createObjectURL(blob);
+    const audio = new Audio(speechUrl);
+    speechAudio = audio;
+    audio.onended = () => {
+      if (speechAudio === audio) stopSpeech();
+    };
+    speechLoading.value = -1;
+    speakingIndex.value = index;
+    await audio.play();
+  } catch (error) {
+    if (controller.signal.aborted || error?.name === "AbortError") return;
+    chatError.value = error instanceof Error ? error.message : "朗读失败";
+    stopSpeech();
+  }
 }
 
 async function copyMarkdown(text, index) {
@@ -213,6 +264,7 @@ async function onUploadRequest({ file }) {
 
 onUnmounted(() => {
   stopChat();
+  stopSpeech();
   if (scrollFrame) cancelAnimationFrame(scrollFrame);
   unbindPane(messagePane.value);
 });
@@ -275,15 +327,24 @@ onMounted(async () => {
                 :class="{ streaming: sending && index === (current?.messages.length || 0) - 1 }"
                 v-html="renderMarkdown(message.content)"
               />
-              <el-button
-                v-if="!(sending && index === (current?.messages.length || 0) - 1)"
-                class="copy"
-                text
-                :aria-label="copiedIndex === index ? '已复制' : '复制 Markdown'"
-                @click="copyMarkdown(message.content, index)"
-              >
-                <el-icon><Check v-if="copiedIndex === index" /><CopyDocument v-else /></el-icon>
-              </el-button>
+              <div v-if="!(sending && index === (current?.messages.length || 0) - 1)" class="reply-actions">
+                <el-button
+                  class="copy"
+                  text
+                  :aria-label="copiedIndex === index ? '已复制' : '复制 Markdown'"
+                  @click="copyMarkdown(message.content, index)"
+                >
+                  <el-icon><Check v-if="copiedIndex === index" /><CopyDocument v-else /></el-icon>
+                </el-button>
+                <el-button
+                  class="copy"
+                  text
+                  :aria-label="speakingIndex === index || speechLoading === index ? '停止朗读' : '朗读'"
+                  @click="toggleSpeech(message.content, index)"
+                >
+                  <el-icon><VideoPause v-if="speakingIndex === index || speechLoading === index" /><Headset v-else /></el-icon>
+                </el-button>
+              </div>
             </div>
             <div v-else class="bubble">{{ message.content }}</div>
           </article>

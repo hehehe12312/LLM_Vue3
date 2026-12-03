@@ -34,6 +34,20 @@ function highlightNumbers(html) {
   return template.innerHTML;
 }
 
+export function plainText(text) {
+  return String(text ?? "")
+    .replace(/```[\s\S]*?```/g, (block) => block.replace(/```\w*\n?|```/g, ""))
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[[^\]]*]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s{0,3}[-*+]\s+/gm, "")
+    .replace(/^\s{0,3}\d+\.\s+/gm, "")
+    .replace(/[*_~]+/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export function renderMarkdown(text) {
   const raw = marked.parse(String(text ?? ""), { async: false });
   const clean = DOMPurify.sanitize(raw, {

@@ -10,6 +10,7 @@ export default defineConfig({
       "/health": "http://127.0.0.1:8000",
       "/chat": "http://127.0.0.1:8000",
       "/knowledge": "http://127.0.0.1:8000",
+      "/speech": "http://127.0.0.1:8000",
     },
   },
 });

@@ -77,6 +77,17 @@ export async function searchKnowledge(query, k) {
   return response.json();
 }
 
+export async function speak(text, signal) {
+  const response = await fetch(`${base}/speech`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+    signal,
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.blob();
+}
+
 export async function uploadKnowledge(file) {
   const body = new FormData();
   body.append("file", file);
