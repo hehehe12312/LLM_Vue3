@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, toRefs, watch } from "vue";
 import { ChatDotRound, Check, CopyDocument, Delete, Headset, Promotion, VideoPause } from "@element-plus/icons-vue";
-import { fetchHealth, searchKnowledge, speak, streamChat, uploadKnowledge } from "./api";
+import { fetchHealth, searchKnowledge, streamChat, streamSpeech, uploadKnowledge } from "./api";
 import { plainText, renderMarkdown } from "./markdown";
 import { createSession, loadSessions, saveSessions, titleFrom } from "./sessions";
 
@@ -38,6 +38,8 @@ const speechLoading = ref(-1);
 let speechAbort = null;
 let speechAudio = null;
 let speechUrl = "";
+let speechEpoch = 0;
+const speechMime = "audio/mpeg";
 let activeChat = null;
 let stickToBottom = true;
 let scrollFrame = 0;
@@ -49,6 +51,7 @@ function stopChat() {
 }
 
 function stopSpeech() {
+  speechEpoch += 1;
   speechAbort?.abort();
   speechAbort = null;
   if (speechAudio) {
@@ -64,6 +67,91 @@ function stopSpeech() {
   speechLoading.value = -1;
 }
 
+function canStreamAudio() {
+  return typeof MediaSource !== "undefined" && MediaSource.isTypeSupported(speechMime);
+}
+
+async function playSpeech(text, controller, index) {
+  const epoch = speechEpoch;
+  const still = () => epoch === speechEpoch && !controller.signal.aborted;
+  const audio = new Audio();
+  speechAudio = audio;
+  audio.onended = () => {
+    if (speechAudio === audio) stopSpeech();
+  };
+
+  if (!canStreamAudio()) {
+    const chunks = [];
+    await streamSpeech(text, controller.signal, (chunk) => chunks.push(chunk));
+    if (!still()) return;
+    if (!chunks.length) throw new Error("语音合成没有返回音频");
+    const blob = new Blob(chunks, { type: speechMime });
+    speechUrl = URL.createObjectURL(blob);
+    audio.src = speechUrl;
+    speechLoading.value = -1;
+    speakingIndex.value = index;
+    await audio.play();
+    return;
+  }
+
+  const mediaSource = new MediaSource();
+  speechUrl = URL.createObjectURL(mediaSource);
+  audio.src = speechUrl;
+  await new Promise((resolve, reject) => {
+    mediaSource.addEventListener("sourceopen", resolve, { once: true });
+    mediaSource.addEventListener("error", () => reject(new Error("无法播放音频")), { once: true });
+  });
+  if (!still()) return;
+
+  const sourceBuffer = mediaSource.addSourceBuffer(speechMime);
+  sourceBuffer.mode = "sequence";
+  const pending = [];
+  let received = false;
+  let started = false;
+
+  const appendNext = () => {
+    if (!still() || sourceBuffer.updating || pending.length === 0) return;
+    sourceBuffer.appendBuffer(pending.shift());
+  };
+  const maybePlay = () => {
+    if (started || !still() || !sourceBuffer.buffered.length) return;
+    started = true;
+    speechLoading.value = -1;
+    speakingIndex.value = index;
+    audio.play().catch((error) => {
+      if (!still() || error?.name === "AbortError") return;
+      chatError.value = error instanceof Error ? error.message : "朗读失败";
+      stopSpeech();
+    });
+  };
+
+  sourceBuffer.addEventListener("updateend", () => {
+    if (!still()) return;
+    appendNext();
+    maybePlay();
+  });
+
+  await streamSpeech(text, controller.signal, (chunk) => {
+    received = true;
+    pending.push(chunk);
+    appendNext();
+  });
+  if (!still()) return;
+  await new Promise((resolve) => {
+    const check = () => {
+      if (sourceBuffer.updating || pending.length > 0) return;
+      sourceBuffer.removeEventListener("updateend", check);
+      resolve();
+    };
+    sourceBuffer.addEventListener("updateend", check);
+    check();
+  });
+  if (!still()) return;
+  if (mediaSource.readyState === "open") mediaSource.endOfStream();
+  maybePlay();
+  if (!started || !received) throw new Error("语音合成没有返回音频");
+}
+
 async function toggleSpeech(text, index) {
   if (speakingIndex.value === index || speechLoading.value === index) {
     stopSpeech();
@@ -76,17 +164,7 @@ async function toggleSpeech(text, index) {
   speechAbort = controller;
   speechLoading.value = index;
   try {
-    const blob = await speak(spoken, controller.signal);
-    if (controller.signal.aborted) return;
-    speechUrl = URL.createObjectURL(blob);
-    const audio = new Audio(speechUrl);
-    speechAudio = audio;
-    audio.onended = () => {
-      if (speechAudio === audio) stopSpeech();
-    };
-    speechLoading.value = -1;
-    speakingIndex.value = index;
-    await audio.play();
+    await playSpeech(spoken, controller, index);
   } catch (error) {
     if (controller.signal.aborted || error?.name === "AbortError") return;
     chatError.value = error instanceof Error ? error.message : "朗读失败";

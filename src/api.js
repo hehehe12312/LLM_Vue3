@@ -77,7 +77,7 @@ export async function searchKnowledge(query, k) {
   return response.json();
 }
 
-export async function speak(text, signal) {
+export async function streamSpeech(text, signal, onChunk) {
   const response = await fetch(`${base}/speech`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -85,7 +85,22 @@ export async function speak(text, signal) {
     signal,
   });
   if (!response.ok) throw new Error(await readError(response));
-  return response.blob();
+  if (!response.body) throw new Error("服务没有返回音频");
+
+  const reader = response.body.getReader();
+  const cancelReader = () => {
+    reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener("abort", cancelReader);
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value?.byteLength) onChunk(value.slice(0));
+    }
+  } finally {
+    signal?.removeEventListener("abort", cancelReader);
+  }
 }
 
 export async function uploadKnowledge(file) {
