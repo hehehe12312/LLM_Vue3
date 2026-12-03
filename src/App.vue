@@ -1,6 +1,6 @@
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref, toRefs } from "vue";
-import { ChatDotRound, Delete } from "@element-plus/icons-vue";
+import { computed, onMounted, onUnmounted, reactive, ref, toRefs, watch } from "vue";
+import { ChatDotRound, Delete, Promotion, VideoPause } from "@element-plus/icons-vue";
 import { fetchHealth, searchKnowledge, streamChat, uploadKnowledge } from "./api";
 import { createSession, loadSessions, saveSessions, titleFrom } from "./sessions";
 
@@ -31,13 +31,56 @@ const { circleUrl, squareUrl, sizeList } = toRefs(state);
 
 const current = computed(() => sessions.value.find((item) => item.session_id === currentId.value));
 const messagePane = ref(null);
+let activeChat = null;
+let stickToBottom = true;
+let scrollFrame = 0;
+let paneObserver = null;
+const stickThreshold = 48;
 
-function scrollToBottom() {
-  nextTick(() => {
+function stopChat() {
+  activeChat?.abort();
+}
+
+function scheduleScrollToBottom() {
+  if (scrollFrame) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
     const pane = messagePane.value;
-    if (pane) pane.scrollTop = pane.scrollHeight;
+    if (!pane || !stickToBottom) return;
+    pane.scrollTop = pane.scrollHeight;
   });
 }
+
+function pinToBottom() {
+  stickToBottom = true;
+  scheduleScrollToBottom();
+}
+
+function onPaneScroll() {
+  const pane = messagePane.value;
+  if (!pane) return;
+  const distance = pane.scrollHeight - pane.scrollTop - pane.clientHeight;
+  stickToBottom = distance <= stickThreshold;
+}
+
+function unbindPane(pane) {
+  paneObserver?.disconnect();
+  paneObserver = null;
+  pane?.removeEventListener("scroll", onPaneScroll);
+}
+
+watch(messagePane, (pane, previous) => {
+  if (previous && previous !== pane) previous.removeEventListener("scroll", onPaneScroll);
+  paneObserver?.disconnect();
+  paneObserver = null;
+  if (!pane) return;
+  paneObserver = new MutationObserver(() => {
+    if (stickToBottom) scheduleScrollToBottom();
+  });
+  paneObserver.observe(pane, { childList: true, subtree: true, characterData: true });
+  pane.addEventListener("scroll", onPaneScroll, { passive: true });
+  pinToBottom();
+});
 
 function persist() {
   saveSessions(sessions.value);
@@ -60,7 +103,7 @@ function openChat() {
 function openSession(sessionId) {
   currentId.value = sessionId;
   tab.value = "chat";
-  scrollToBottom();
+  pinToBottom();
 }
 
 function removeSession(sessionId) {
@@ -75,30 +118,41 @@ function removeSession(sessionId) {
 async function send() {
   const text = draft.value.trim();
   const session = current.value;
-  if (!text || !session || sending.value) return;
+  if (!text || !session) return;
+
+  activeChat?.abort();
+  const controller = new AbortController();
+  activeChat = controller;
+
   draft.value = "";
   chatError.value = "";
   session.messages.push({ role: "user", content: text });
   if (session.title === "新对话") session.title = titleFrom(text);
-  session.messages.push({ role: "assistant", content: "" });
-  const replyIndex = session.messages.length - 1;
+  const history = session.messages.filter((message) => message.content);
+  const reply = reactive({ role: "assistant", content: "" });
+  session.messages.push(reply);
   persist();
   sending.value = true;
-  scrollToBottom();
+  pinToBottom();
   try {
-    const history = session.messages.slice(0, -1);
     const full = await streamChat(history, "default", (textSoFar) => {
-      session.messages[replyIndex].content = textSoFar;
-      scrollToBottom();
-    });
-    if (!full.trim()) {
-      session.messages[replyIndex].content = "抱歉，这次没有生成出回复，请再发一次。";
-    }
+      if (controller.signal.aborted) return;
+      reply.content = textSoFar;
+    }, controller.signal);
+    if (controller.signal.aborted) return;
+    if (!full.trim()) reply.content = "抱歉，这次没有生成出回复，请再发一次。";
   } catch (error) {
-    if (!session.messages[replyIndex].content) session.messages.pop();
+    if (controller.signal.aborted || error?.name === "AbortError") return;
     chatError.value = error instanceof Error ? error.message : "发送失败";
   } finally {
-    sending.value = false;
+    if (!reply.content) {
+      const index = session.messages.indexOf(reply);
+      if (index !== -1) session.messages.splice(index, 1);
+    }
+    if (activeChat === controller) {
+      activeChat = null;
+      sending.value = false;
+    }
     persist();
   }
 }
@@ -134,6 +188,12 @@ async function onUploadRequest({ file }) {
     uploading.value = false;
   }
 }
+
+onUnmounted(() => {
+  stopChat();
+  if (scrollFrame) cancelAnimationFrame(scrollFrame);
+  unbindPane(messagePane.value);
+});
 
 onMounted(async () => {
   try {
@@ -194,13 +254,24 @@ onMounted(async () => {
           <p v-if="sending && !current?.messages.at(-1)?.content" class="pending">客服思考中...</p>
         </div>
         <el-alert v-if="chatError" class="gap" :title="chatError" type="error" show-icon :closable="false" />
-        <el-input
-          v-model="draft"
-          class="composer"
-          placeholder="请输入"
-          :disabled="sending"
-          @keyup.enter="send"
-        />
+        <div class="composer-row">
+          <el-input
+            v-model="draft"
+            class="composer"
+            placeholder="请输入"
+            @keyup.enter="send"
+          />
+          <el-button
+            class="send"
+            circle
+            type="primary"
+            :aria-label="sending ? '停止' : '发送'"
+            :disabled="!sending && !draft.trim()"
+            @click="sending ? stopChat() : send()"
+          >
+            <el-icon><VideoPause v-if="sending" /><Promotion v-else /></el-icon>
+          </el-button>
+        </div>
       </section>
 
       <section v-else-if="tab === 'upload'" class="panel">

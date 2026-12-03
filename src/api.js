@@ -17,11 +17,12 @@ export async function fetchHealth() {
   return response.json();
 }
 
-export async function streamChat(messages, userId, onText) {
+export async function streamChat(messages, userId, onText, signal) {
   const response = await fetch(`${base}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ user_id: userId, messages }),
+    signal,
   });
   if (!response.ok) throw new Error(await readError(response));
   if (!response.body) throw new Error("服务没有返回流式内容");
@@ -30,29 +31,38 @@ export async function streamChat(messages, userId, onText) {
   const decoder = new TextDecoder();
   let buffer = "";
   let full = "";
+  const cancelReader = () => {
+    reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener("abort", cancelReader);
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const frames = buffer.split("\n\n");
-    buffer = frames.pop() || "";
-    for (const frame of frames) {
-      const dataLine = frame.split("\n").find((line) => line.startsWith("data:"));
-      if (!dataLine) continue;
-      const eventLine = frame.split("\n").find((line) => line.startsWith("event:"));
-      const event = eventLine ? eventLine.slice(6).trim() : "";
-      let payload;
-      try {
-        payload = JSON.parse(dataLine.slice(5).trim());
-      } catch {
-        continue;
-      }
-      if (event === "token" && payload.text) {
-        full += payload.text;
-        onText(full);
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() || "";
+      for (const frame of frames) {
+        const dataLine = frame.split("\n").find((line) => line.startsWith("data:"));
+        if (!dataLine) continue;
+        const eventLine = frame.split("\n").find((line) => line.startsWith("event:"));
+        const event = eventLine ? eventLine.slice(6).trim() : "";
+        let payload;
+        try {
+          payload = JSON.parse(dataLine.slice(5).trim());
+        } catch {
+          continue;
+        }
+        if (signal?.aborted) return full;
+        if (event === "token" && payload.text) {
+          full += payload.text;
+          onText(full);
+        }
       }
     }
+  } finally {
+    signal?.removeEventListener("abort", cancelReader);
   }
   return full;
 }
