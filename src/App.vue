@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, toRefs, watch } from "vue";
-import { ChatDotRound, Delete, Promotion, VideoPause } from "@element-plus/icons-vue";
+import { ChatDotRound, Check, CopyDocument, Delete, Promotion, VideoPause } from "@element-plus/icons-vue";
 import { fetchHealth, searchKnowledge, streamChat, uploadKnowledge } from "./api";
+import { renderMarkdown } from "./markdown";
 import { createSession, loadSessions, saveSessions, titleFrom } from "./sessions";
 
 const tab = ref("chat");
@@ -31,6 +32,7 @@ const { circleUrl, squareUrl, sizeList } = toRefs(state);
 
 const current = computed(() => sessions.value.find((item) => item.session_id === currentId.value));
 const messagePane = ref(null);
+const copiedIndex = ref(-1);
 let activeChat = null;
 let stickToBottom = true;
 let scrollFrame = 0;
@@ -39,6 +41,26 @@ const stickThreshold = 48;
 
 function stopChat() {
   activeChat?.abort();
+}
+
+async function copyMarkdown(text, index) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    document.body.append(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  copiedIndex.value = index;
+  window.setTimeout(() => {
+    if (copiedIndex.value === index) copiedIndex.value = -1;
+  }, 1500);
 }
 
 function scheduleScrollToBottom() {
@@ -247,9 +269,23 @@ onMounted(async () => {
             :class="message.role"
           >
             <el-avatar :src="circleUrl" :size="30" />
-            <div class="bubble" :class="{ streaming: sending && index === (current?.messages.length || 0) - 1 }">
-              {{ message.content }}
+            <div v-if="message.role === 'assistant'" class="reply">
+              <div
+                class="bubble markdown"
+                :class="{ streaming: sending && index === (current?.messages.length || 0) - 1 }"
+                v-html="renderMarkdown(message.content)"
+              />
+              <el-button
+                v-if="!(sending && index === (current?.messages.length || 0) - 1)"
+                class="copy"
+                text
+                :aria-label="copiedIndex === index ? '已复制' : '复制 Markdown'"
+                @click="copyMarkdown(message.content, index)"
+              >
+                <el-icon><Check v-if="copiedIndex === index" /><CopyDocument v-else /></el-icon>
+              </el-button>
             </div>
+            <div v-else class="bubble">{{ message.content }}</div>
           </article>
           <p v-if="sending && !current?.messages.at(-1)?.content" class="pending">客服思考中...</p>
         </div>

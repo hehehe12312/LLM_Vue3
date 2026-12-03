@@ -154,6 +154,24 @@ h1 {
   flex-shrink: 0;
 }
 
+.reply {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: calc(100% - 52px);
+}
+
+.reply .bubble {
+  max-width: 100%;
+}
+
+.copy {
+  height: 24px;
+  margin-top: 2px;
+  padding: 0 4px;
+}
+
 .bubble {
   min-width: 0;
   width: fit-content;
@@ -164,6 +182,80 @@ h1 {
   padding: 12px 16px;
   white-space: pre-wrap;
   line-height: 1.6;
+}
+
+.bubble.markdown {
+  white-space: normal;
+  line-height: 1.5;
+}
+
+.bubble.markdown p,
+.bubble.markdown ul,
+.bubble.markdown ol,
+.bubble.markdown pre,
+.bubble.markdown blockquote,
+.bubble.markdown h1,
+.bubble.markdown h2,
+.bubble.markdown h3,
+.bubble.markdown h4 {
+  margin: 0;
+}
+
+.bubble.markdown > p + *,
+.bubble.markdown > ul + *,
+.bubble.markdown > ol + *,
+.bubble.markdown > pre + *,
+.bubble.markdown > blockquote + *,
+.bubble.markdown > h1 + *,
+.bubble.markdown > h2 + *,
+.bubble.markdown > h3 + *,
+.bubble.markdown > h4 + * {
+  margin-top: 4px;
+}
+
+.bubble.markdown li + li {
+  margin-top: 2px;
+}
+
+.bubble.markdown ul,
+.bubble.markdown ol {
+  padding-left: 1.2em;
+}
+
+.bubble.markdown h1,
+.bubble.markdown h2,
+.bubble.markdown h3,
+.bubble.markdown h4 {
+  font-size: 1em;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.bubble.markdown pre {
+  padding: 4px 8px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--el-bg-color);
+}
+
+.bubble.markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+}
+
+.bubble.markdown :not(pre) > code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--el-bg-color);
+}
+
+.bubble .key-number {
+  color: #31333f;
+  font-weight: 700;
+}
+
+html.dark .bubble .key-number {
+  color: #fafafa;
 }
 
 .bubble.streaming::after {
