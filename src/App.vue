@@ -1,0 +1,242 @@
+<script setup>
+import { computed, nextTick, onMounted, reactive, ref, toRefs } from "vue";
+import { ChatDotRound, Delete } from "@element-plus/icons-vue";
+import { fetchHealth, searchKnowledge, streamChat, uploadKnowledge } from "./api";
+import { createSession, loadSessions, saveSessions, titleFrom } from "./sessions";
+
+const tab = ref("chat");
+const ready = ref(null);
+const healthError = ref("");
+const sessions = ref(loadSessions());
+const currentId = ref(sessions.value[0].session_id);
+const draft = ref("");
+const sending = ref(false);
+const chatError = ref("");
+
+const query = ref("");
+const resultLimit = ref(8);
+const hits = ref([]);
+const searching = ref(false);
+const searchError = ref("");
+
+const uploading = ref(false);
+const uploadMessage = ref("");
+
+const state = reactive({
+  circleUrl: "https://cube.elemecdn.com/3/7c/3ea6beec64369c2642b92c6726f1epng.png",
+  squareUrl: "https://cube.elemecdn.com/9/c2/f0ee8a3c7c9638a54940382568c9dpng.png",
+  sizeList: ["small", "", "large"],
+});
+const { circleUrl, squareUrl, sizeList } = toRefs(state);
+
+const current = computed(() => sessions.value.find((item) => item.session_id === currentId.value));
+const messagePane = ref(null);
+
+function scrollToBottom() {
+  nextTick(() => {
+    const pane = messagePane.value;
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  });
+}
+
+function persist() {
+  saveSessions(sessions.value);
+}
+
+function openNewChat() {
+  const session = createSession();
+  sessions.value.unshift(session);
+  currentId.value = session.session_id;
+  tab.value = "chat";
+  chatError.value = "";
+  persist();
+}
+
+function openChat() {
+  tab.value = "chat";
+  openNewChat();
+}
+
+function openSession(sessionId) {
+  currentId.value = sessionId;
+  tab.value = "chat";
+  scrollToBottom();
+}
+
+function removeSession(sessionId) {
+  sessions.value = sessions.value.filter((item) => item.session_id !== sessionId);
+  if (!sessions.value.length) sessions.value = [createSession()];
+  if (!sessions.value.some((item) => item.session_id === currentId.value)) {
+    currentId.value = sessions.value[0].session_id;
+  }
+  persist();
+}
+
+async function send() {
+  const text = draft.value.trim();
+  const session = current.value;
+  if (!text || !session || sending.value) return;
+  draft.value = "";
+  chatError.value = "";
+  session.messages.push({ role: "user", content: text });
+  if (session.title === "新对话") session.title = titleFrom(text);
+  session.messages.push({ role: "assistant", content: "" });
+  const replyIndex = session.messages.length - 1;
+  persist();
+  sending.value = true;
+  scrollToBottom();
+  try {
+    const history = session.messages.slice(0, -1);
+    const full = await streamChat(history, "default", (textSoFar) => {
+      session.messages[replyIndex].content = textSoFar;
+      scrollToBottom();
+    });
+    if (!full.trim()) {
+      session.messages[replyIndex].content = "抱歉，这次没有生成出回复，请再发一次。";
+    }
+  } catch (error) {
+    if (!session.messages[replyIndex].content) session.messages.pop();
+    chatError.value = error instanceof Error ? error.message : "发送失败";
+  } finally {
+    sending.value = false;
+    persist();
+  }
+}
+
+function formatMeta(metadata) {
+  return JSON.stringify(metadata ?? {}, null, 2);
+}
+
+async function runSearch() {
+  const text = query.value.trim();
+  if (!text || searching.value) return;
+  searching.value = true;
+  searchError.value = "";
+  try {
+    hits.value = await searchKnowledge(text, Number(resultLimit.value) || 8);
+  } catch (error) {
+    hits.value = [];
+    searchError.value = error instanceof Error ? error.message : "检索失败";
+  } finally {
+    searching.value = false;
+  }
+}
+
+async function onUploadRequest({ file }) {
+  uploading.value = true;
+  uploadMessage.value = "";
+  try {
+    const result = await uploadKnowledge(file);
+    uploadMessage.value = `已写入 ${result.filename}`;
+  } catch (error) {
+    uploadMessage.value = error instanceof Error ? error.message : "上传失败";
+  } finally {
+    uploading.value = false;
+  }
+}
+
+onMounted(async () => {
+  try {
+    const data = await fetchHealth();
+    ready.value = Boolean(data.ready);
+    healthError.value = data.ready ? "" : data.error || "客服还没有组装完成";
+  } catch {
+    ready.value = false;
+    healthError.value = "连不上 http://127.0.0.1:8000，请先启动 FastAPI";
+  }
+});
+</script>
+
+<template>
+  <el-container class="app">
+    <el-aside width="280px" class="sidebar">
+      <p class="sidebar-title">控制面板</p>
+      <div class="new-chat" @click="openChat">
+        <el-icon><ChatDotRound /></el-icon>
+        <span>新建会话</span>
+      </div>
+      <!-- <el-button class="block" text :class="{ current: tab === 'upload' }" @click="tab = 'upload'">上传资料</el-button>
+      <el-button class="block" text :class="{ current: tab === 'search' }" @click="tab = 'search'">知识库检索</el-button> -->
+      <p class="sidebar-title">最近</p>
+      <div v-for="item in sessions" :key="item.session_id" class="session-row">
+        <div
+          class="session"
+          :class="{ current: tab === 'chat' && item.session_id === currentId }"
+          @click="openSession(item.session_id)"
+        >
+          {{ item.title }}
+        </div>
+        <el-button text type="danger" aria-label="删除该会话" @click="removeSession(item.session_id)">
+          <el-icon><Delete /></el-icon>
+        </el-button>
+      </div>
+    </el-aside>
+
+    <el-main>
+      <div class="title">户外运动店铺智能客服</div>
+      <el-divider />
+      <el-alert v-if="ready === false" :title="healthError" type="error" show-icon :closable="false" />
+
+      <section v-if="tab === 'chat'" class="thread">
+        <div ref="messagePane" class="messages">
+          <article
+            v-for="(message, index) in current?.messages || []"
+            v-show="message.content"
+            :key="index"
+            class="row"
+            :class="message.role"
+          >
+            <el-avatar :src="circleUrl" :size="30" />
+            <div class="bubble" :class="{ streaming: sending && index === (current?.messages.length || 0) - 1 }">
+              {{ message.content }}
+            </div>
+          </article>
+          <p v-if="sending && !current?.messages.at(-1)?.content" class="pending">客服思考中...</p>
+        </div>
+        <el-alert v-if="chatError" class="gap" :title="chatError" type="error" show-icon :closable="false" />
+        <el-input
+          v-model="draft"
+          class="composer"
+          placeholder="请输入"
+          :disabled="sending"
+          @keyup.enter="send"
+        />
+      </section>
+
+      <section v-else-if="tab === 'upload'" class="panel">
+        <h2>上传资料</h2>
+        <p>接受 txt、pdf、csv。文件会写入后端的资料目录并同步到向量库。</p>
+        <el-upload
+          :show-file-list="false"
+          accept=".txt,.pdf,.csv"
+          :http-request="onUploadRequest"
+          :disabled="uploading"
+        >
+          <el-button type="primary" :loading="uploading">选择文件</el-button>
+        </el-upload>
+        <p v-if="uploadMessage">{{ uploadMessage }}</p>
+      </section>
+
+      <section v-else class="panel">
+        <h2>检索知识库</h2>
+        <el-form class="search" inline @submit.prevent="runSearch">
+          <el-form-item>
+            <el-input v-model="query" placeholder="输入要检索的问题" clearable @keyup.enter="runSearch" />
+          </el-form-item>
+          <el-form-item label="条数">
+            <el-input-number v-model="resultLimit" :min="1" :max="20" />
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" :loading="searching" :disabled="!query.trim()" @click="runSearch">检索</el-button>
+          </el-form-item>
+        </el-form>
+        <el-alert v-if="searchError" :title="searchError" type="error" show-icon :closable="false" />
+        <el-card v-for="(hit, index) in hits" :key="index" class="hit" shadow="never">
+          <p>{{ hit.content }}</p>
+          <pre>{{ formatMeta(hit.metadata) }}</pre>
+        </el-card>
+        <el-empty v-if="!hits.length && !searching && !searchError" description="还没有检索结果" />
+      </section>
+    </el-main>
+  </el-container>
+</template>
